@@ -383,3 +383,180 @@ def make_overlapping_zip(zip_path: Path) -> Path:
     )
     zip_path.write_bytes(body + cd + eocd)
     return zip_path
+
+
+def make_zstd_zip(
+    zip_path: Path,
+    entries: list[tuple[str, bytes | None, int]],
+    *,
+    raw_compressed_overrides: dict[str, bytes] | None = None,
+    crc_overrides: dict[str, int] | None = None,
+    file_size_overrides: dict[str, int] | None = None,
+    lfh_method_overrides: dict[str, int] | None = None,
+    zstd_level: int = 3,
+    force_zip64: bool = False,
+) -> Path:
+    """Build a ZIP archive that can contain compression method 93 (Zstandard) entries.
+
+    Python 3.11's zipfile cannot write method 93 entries, so headers are emitted directly.
+    `entries` is a list of (arcname, payload_or_None_for_dir, compress_method).
+    """
+    import zstandard
+
+    raw_overrides = raw_compressed_overrides or {}
+    crc_ov = crc_overrides or {}
+    size_ov = file_size_overrides or {}
+    lfh_ov = lfh_method_overrides or {}
+
+    compressor = zstandard.ZstdCompressor(level=zstd_level)
+    local_parts: list[bytes] = []
+    cd_parts: list[bytes] = []
+    offset = 0
+
+    for arcname, payload, method in entries:
+        is_dir = payload is None
+        final_name = (
+            arcname if (not is_dir or arcname.endswith("/")) else f"{arcname}/"
+        )
+        name_bytes = final_name.encode("utf-8")
+
+        if is_dir:
+            comp = b""
+            uncomp_size = 0
+            crc = 0
+            cd_method = zipfile.ZIP_STORED
+            ext_attr = 0o040755 << 16
+        else:
+            raw = payload
+            uncomp_size = size_ov.get(arcname, len(raw))
+            crc = crc_ov.get(arcname, zlib.crc32(raw) & 0xFFFFFFFF)
+            cd_method = method
+            ext_attr = 0o100644 << 16
+
+            if arcname in raw_overrides:
+                comp = raw_overrides[arcname]
+            elif method == zipfile.ZIP_STORED:
+                comp = raw
+            elif method == zipfile.ZIP_DEFLATED:
+                dc = zlib.compressobj(level=6, wbits=-15)
+                comp = dc.compress(raw) + dc.flush()
+            elif method == 93:
+                comp = compressor.compress(raw)
+            else:
+                raise ValueError(f"Unsupported test helper method: {method}")
+
+        comp_size = len(comp)
+        lfh_method = lfh_ov.get(arcname, cd_method)
+        ver_needed = 63 if cd_method == 93 or force_zip64 else 20
+        ver_needed = max(ver_needed, 45) if force_zip64 else ver_needed
+
+        if force_zip64:
+            z64_lfh_extra = struct.pack("<HHQQ", 0x0001, 16, uncomp_size, comp_size)
+            lfh_comp_field = 0xFFFFFFFF
+            lfh_uncomp_field = 0xFFFFFFFF
+            z64_cd_extra = struct.pack(
+                "<HHQQQ", 0x0001, 24, uncomp_size, comp_size, offset
+            )
+            cd_comp_field = 0xFFFFFFFF
+            cd_uncomp_field = 0xFFFFFFFF
+            cd_offset_field = 0xFFFFFFFF
+        else:
+            z64_lfh_extra = b""
+            lfh_comp_field = comp_size
+            lfh_uncomp_field = uncomp_size
+            z64_cd_extra = b""
+            cd_comp_field = comp_size
+            cd_uncomp_field = uncomp_size
+            cd_offset_field = offset
+
+        lfh = (
+            struct.pack(
+                "<4sHHHHHIIIHH",
+                b"PK\x03\x04",
+                ver_needed,
+                0x0800,
+                lfh_method,
+                0,
+                0,
+                crc,
+                lfh_comp_field,
+                lfh_uncomp_field,
+                len(name_bytes),
+                len(z64_lfh_extra),
+            )
+            + name_bytes
+            + z64_lfh_extra
+        )
+        local_parts.append(lfh + comp)
+
+        cd = (
+            struct.pack(
+                "<4sHHHHHHIIIHHHHHII",
+                b"PK\x01\x02",
+                ver_needed,
+                ver_needed,
+                0x0800,
+                cd_method,
+                0,
+                0,
+                crc,
+                cd_comp_field,
+                cd_uncomp_field,
+                len(name_bytes),
+                len(z64_cd_extra),
+                0,
+                0,
+                0,
+                ext_attr,
+                cd_offset_field,
+            )
+            + name_bytes
+            + z64_cd_extra
+        )
+        cd_parts.append(cd)
+        offset += len(lfh) + comp_size
+
+    cd_blob = b"".join(cd_parts)
+    if force_zip64:
+        z64_eocd_offset = offset + len(cd_blob)
+        z64_eocd = struct.pack(
+            "<4sQHHIIQQQQ",
+            b"PK\x06\x06",
+            44,
+            45,
+            45,
+            0,
+            0,
+            len(entries),
+            len(entries),
+            len(cd_blob),
+            offset,
+        )
+        z64_locator = struct.pack("<4sIQI", b"PK\x06\x07", 0, z64_eocd_offset, 1)
+        eocd = struct.pack(
+            "<4sHHHHIIH",
+            b"PK\x05\x06",
+            0,
+            0,
+            len(entries),
+            len(entries),
+            0xFFFFFFFF,
+            0xFFFFFFFF,
+            0,
+        )
+        zip_path.write_bytes(b"".join(local_parts) + cd_blob + z64_eocd + z64_locator + eocd)
+    else:
+        eocd = struct.pack(
+            "<4sHHHHIIH",
+            b"PK\x05\x06",
+            0,
+            0,
+            len(entries),
+            len(entries),
+            len(cd_blob),
+            offset,
+            0,
+        )
+        zip_path.write_bytes(b"".join(local_parts) + cd_blob + eocd)
+    return zip_path
+

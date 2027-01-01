@@ -20,3 +20,6 @@ dist/
 # OS artifacts
 .DS_Store
 Thumbs.db
+
+# Environment files
+.env*

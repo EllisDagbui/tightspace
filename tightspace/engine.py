@@ -11,11 +11,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import BinaryIO
 
+import zstandard
+
 from .constants import (
     CHUNK_SIZE,
     DEFAULT_SAFETY_MARGIN_BYTES,
     TEMP_FILE_PREFIX,
     TEMP_FILE_SUFFIX,
+    ZIP_ZSTD,
 )
 from .exceptions import (
     ArchiveFormatError,
@@ -160,6 +163,38 @@ def _unlink_if_owned(path: Path | None, owned_temps: set[Path]) -> bool:
     return False
 
 
+class _BoundedReader:
+    """Read-only wrapper that strictly forbids reading past `limit` bytes."""
+
+    def __init__(self, stream: BinaryIO, limit: int) -> None:
+        self._stream = stream
+        self._remaining = max(0, limit)
+        self.eof_hit = False
+
+    @property
+    def remaining(self) -> int:
+        return self._remaining
+
+    def read(self, size: int = -1) -> bytes:
+        if self._remaining <= 0:
+            return b""
+        to_read = (
+            self._remaining
+            if size is None or size < 0
+            else min(size, self._remaining)
+        )
+        data = self._stream.read(to_read)
+        if not data:
+            self.eof_hit = True
+            return b""
+        self._remaining -= len(data)
+        return data
+
+    def close(self) -> None:
+        # Never close the underlying locked archive stream.
+        return None
+
+
 def _stream_entry_payload(
     stream: BinaryIO,
     entry: EntryRecord,
@@ -169,7 +204,8 @@ def _stream_entry_payload(
 ) -> tuple[int, int]:
     """Stream compressed payload from locked archive handle, returning (size, crc32).
 
-    Uses raw Deflate (wbits=-15) for method 8 and direct streaming for method 0.
+    Supports Stored (0), raw Deflate (8, wbits=-15), and Zstandard (93).
+    Never reads past entry.compressed_size.
     """
     data_offset = read_local_data_offset(stream, entry.header_offset)
     if data_offset != entry.data_offset:
@@ -211,6 +247,11 @@ def _stream_entry_payload(
                 if out_chunk:
                     running_crc = zlib.crc32(out_chunk, running_crc)
                     bytes_written += len(out_chunk)
+                    if bytes_written > entry.file_size:
+                        raise IntegrityError(
+                            f"Size mismatch for {entry.name!r}: "
+                            f"decompressed output exceeded expected {entry.file_size} B."
+                        )
                     if writer is not None:
                         writer(out_chunk)
 
@@ -218,6 +259,11 @@ def _stream_entry_payload(
             if tail:
                 running_crc = zlib.crc32(tail, running_crc)
                 bytes_written += len(tail)
+                if bytes_written > entry.file_size:
+                    raise IntegrityError(
+                        f"Size mismatch for {entry.name!r}: "
+                        f"decompressed output exceeded expected {entry.file_size} B."
+                    )
                 if writer is not None:
                     writer(tail)
         except zlib.error as exc:
@@ -228,6 +274,48 @@ def _stream_entry_payload(
         if not decompressor.eof:
             raise IntegrityError(
                 f"Incomplete Deflate stream (missing EOF marker) for {entry.name!r}."
+            )
+    elif entry.method == ZIP_ZSTD:
+        if entry.compressed_size <= 0:
+            raise IntegrityError(
+                f"Truncated Zstandard stream (empty compressed payload) for {entry.name!r}."
+            )
+        safe_chunk = max(1, chunk_size)
+        bounded = _BoundedReader(stream, entry.compressed_size)
+        dctx = zstandard.ZstdDecompressor()
+        try:
+            with dctx.stream_reader(
+                bounded,
+                read_size=safe_chunk,
+                read_across_frames=True,
+                closefd=False,
+            ) as reader:
+                while True:
+                    out_chunk = reader.read(safe_chunk)
+                    if not out_chunk:
+                        break
+                    running_crc = zlib.crc32(out_chunk, running_crc)
+                    bytes_written += len(out_chunk)
+                    if bytes_written > entry.file_size:
+                        raise IntegrityError(
+                            f"Size mismatch for {entry.name!r}: "
+                            f"decompressed output exceeded expected {entry.file_size} B."
+                        )
+                    if writer is not None:
+                        writer(out_chunk)
+        except (zstandard.ZstdError, OSError) as exc:
+            raise IntegrityError(
+                f"Corrupt or truncated Zstandard stream for {entry.name!r}: {exc}"
+            ) from exc
+
+        if bounded.eof_hit:
+            raise IntegrityError(
+                f"Truncated Zstandard stream (unexpected EOF) for {entry.name!r}."
+            )
+        if bounded.remaining != 0:
+            raise IntegrityError(
+                f"Incomplete or malformed Zstandard stream for {entry.name!r}: "
+                f"{bounded.remaining} unread compressed bytes."
             )
     else:
         raise ArchiveFormatError(

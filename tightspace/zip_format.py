@@ -144,6 +144,7 @@ def parse_local_file_header(
     compressed_size: int,
     flags: int,
     entry_name: str,
+    expected_method: int | None = None,
 ) -> tuple[int, int, str]:
     """Read a local file header to determine (data_offset, entry_end, header_sha256).
 
@@ -185,6 +186,12 @@ def parse_local_file_header(
     if lfh_method not in SUPPORTED_METHODS:
         raise ArchiveFormatError(
             f"Unsupported compression method {lfh_method} in local header for {entry_name!r}."
+        )
+
+    if expected_method is not None and lfh_method != expected_method:
+        raise ArchiveFormatError(
+            f"Compression method mismatch for {entry_name!r}: "
+            f"central directory says {expected_method}, local header says {lfh_method}."
         )
 
     variable_len = fname_len + extra_len
@@ -275,7 +282,8 @@ def read_archive_entries(
             if info.compress_type not in SUPPORTED_METHODS:
                 raise ArchiveFormatError(
                     f"Unsupported compression method ({info.compress_type}) for "
-                    f"{info.filename!r}. Only Stored and Deflate are supported."
+                    f"{info.filename!r}. Only Stored (0), Deflate (8), and "
+                    "Zstandard (93) are supported."
                 )
 
             if info.file_size < 0 or info.compress_size < 0:
@@ -301,6 +309,7 @@ def read_archive_entries(
                 compressed_size=info.compress_size,
                 flags=info.flag_bits,
                 entry_name=info.filename,
+                expected_method=info.compress_type,
             )
 
             records.append(

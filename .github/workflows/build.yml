@@ -30,7 +30,7 @@ jobs:
 
       - name: Build single windowed TightSpace.exe
         if: success()
-        run: pyinstaller --onefile --windowed --name TightSpace --clean main.py
+        run: pyinstaller --clean --noconfirm tightspace.spec
 
       - name: Verify built executable exists
         if: success()

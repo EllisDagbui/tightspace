@@ -334,6 +334,7 @@ class MainWindow(QMainWindow):
 
     def _on_inspection_done(self, inspection: ArchiveInspection) -> None:
         self._inspection = inspection
+        self._set_progress(0)
         self._zip_size_lbl.setText(format_bytes(inspection.archive_size))
         self._ext_size_lbl.setText(format_bytes(inspection.extracted_size))
         self._free_lbl.setText(
@@ -342,22 +343,27 @@ class MainWindow(QMainWindow):
             else "—"
         )
         self._reclaimed_lbl.setText("0 B")
-        summary = (
-            f"Ready ({inspection.file_count} files, {inspection.dir_count} folders"
-            f"{', ZIP64' if inspection.is_zip64 else ''})"
-        )
-        self._current_file_lbl.setText(summary)
-        self._log(f"Loaded {Path(inspection.archive_path).name} — {summary}.")
-
         if inspection.validation_errors:
+            self._current_file_lbl.setText("Blocked — archive failed safety checks")
+            self._log(
+                f"Loaded {Path(inspection.archive_path).name} — blocked by safety checks."
+            )
             for err in inspection.validation_errors:
                 self._log(f"[SAFETY BLOCK] {err}")
+        else:
+            summary = (
+                f"Ready ({inspection.file_count} files, {inspection.dir_count} folders"
+                f"{', ZIP64' if inspection.is_zip64 else ''})"
+            )
+            self._current_file_lbl.setText(summary)
+            self._log(f"Loaded {Path(inspection.archive_path).name} — {summary}.")
 
         self._update_fit_label()
         self._update_controls()
 
     def _on_inspection_failed(self, err: str) -> None:
         self._inspection = None
+        self._set_progress(0)
         self._current_file_lbl.setText("Inspection failed")
         self._fit_lbl.setText(err)
         _set_label_style(self._fit_lbl, "fitBad")
@@ -454,11 +460,13 @@ class MainWindow(QMainWindow):
                 )
                 return
             if ins.validation_errors:
+                self._set_progress(0)
                 QMessageBox.critical(
                     self, "Unsafe Archive", "\n".join(ins.validation_errors)
                 )
                 return
             if ins.same_volume is False:
+                self._set_progress(0)
                 QMessageBox.critical(
                     self,
                     "Different Volumes",
@@ -466,6 +474,7 @@ class MainWindow(QMainWindow):
                 )
                 return
             if ins.space_saver_simulation and not ins.space_saver_simulation.fits:
+                self._set_progress(0)
                 QMessageBox.critical(
                     self,
                     "Insufficient Space",
@@ -568,12 +577,15 @@ class MainWindow(QMainWindow):
         self._log("Emergency stop requested — will halt safely between files.")
 
     def _on_progress(self, event: ProgressEvent) -> None:
+        pct = 0
         if event.bytes_total > 0:
-            self._set_progress(int((event.bytes_done / event.bytes_total) * 100))
+            pct = int((event.bytes_done / event.bytes_total) * 100)
         elif event.total_entries > 0:
-            self._set_progress(
-                int((event.completed_entries / event.total_entries) * 100)
-            )
+            pct = int((event.completed_entries / event.total_entries) * 100)
+        # Never show 100% during preflight verification before extraction actually succeeds.
+        if event.phase == "verifying_archive":
+            pct = min(pct, 99)
+        self._set_progress(pct)
 
         if event.free_space_bytes is not None:
             self._free_lbl.setText(format_bytes(event.free_space_bytes))
@@ -588,8 +600,10 @@ class MainWindow(QMainWindow):
         self._extract_worker = None
         self._paused = False
         self._pause_btn.setText("Pause")
-        if not result.stopped_by_user:
+        if not result.stopped_by_user and result.total_entries > 0:
             self._set_progress(100)
+        elif result.total_entries == 0:
+            self._set_progress(0)
         summary = (
             f"Stopped between files ({result.extracted_files} extracted, "
             f"{format_bytes(result.reclaimed_bytes)} reclaimed)."
@@ -607,6 +621,7 @@ class MainWindow(QMainWindow):
         self._extract_worker = None
         self._paused = False
         self._pause_btn.setText("Pause")
+        self._set_progress(0)
         self._current_file_lbl.setText("Stopped due to error")
         self._log(f"[ERROR] {err}")
         self._update_controls()

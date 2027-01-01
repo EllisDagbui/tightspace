@@ -10,9 +10,10 @@ DEFAULT_SAFETY_MARGIN_BYTES: int = 500 * 1024 * 1024  # 500 MB
 # Stream chunk size for reading compressed payloads and writing extracted output.
 CHUNK_SIZE: int = 1024 * 1024  # 1 MiB
 
-# Only Stored (0) and Deflate (8, raw wbits=-15) are supported.
+# Supported ZIP compression methods: Stored (0), Deflate (8), and Zstandard (93).
+ZIP_ZSTD: int = 93
 SUPPORTED_METHODS: frozenset[int] = frozenset(
-    {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}
+    {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, ZIP_ZSTD}
 )
 
 # File suffixes used for base journal manifest, append-only state log, and temp files.

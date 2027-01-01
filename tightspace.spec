@@ -1,11 +1,15 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec file producing a single windowed TightSpace.exe."""
 
+from PyInstaller.utils.hooks import collect_all
+
+zstd_datas, zstd_binaries, zstd_hiddenimports = collect_all("zstandard")
+
 a = Analysis(
     ["main.py"],
     pathex=[],
-    binaries=[],
-    datas=[],
+    binaries=zstd_binaries,
+    datas=zstd_datas,
     hiddenimports=[
         "tightspace",
         "tightspace.engine",
@@ -18,6 +22,7 @@ a = Analysis(
         "tightspace.ui.worker",
         "tightspace.ui.dialogs",
         "tightspace.ui.theme",
+        *zstd_hiddenimports,
     ],
     hookspath=[],
     hooksconfig={},
