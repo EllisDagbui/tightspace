@@ -1,0 +1,22 @@
+# Python & bytecode
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# PyInstaller build artifacts
+build/
+dist/
+*.spec.bak
+
+# TightSpace runtime journal and temp files
+*.tightspace-journal.json
+*.tightspace-journal.json.log
+*.tightspace-journal.tmp
+.ts-*.tmp
+
+# OS artifacts
+.DS_Store
+Thumbs.db

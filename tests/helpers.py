@@ -1,0 +1,385 @@
+"""Helper builders for generating small valid, ZIP64, corrupt, and malicious ZIPs."""
+
+from __future__ import annotations
+
+import struct
+import zipfile
+import zlib
+from pathlib import Path
+
+
+def make_standard_zip(
+    zip_path: Path,
+    entries: list[tuple[str, bytes | None, int]],
+    *,
+    allow_zip64: bool = True,
+) -> Path:
+    """Create a ZIP from (arcname, payload_or_None_for_dir, compress_type) tuples."""
+    with zipfile.ZipFile(zip_path, "w", allowZip64=allow_zip64) as zf:
+        for arcname, payload, method in entries:
+            if payload is None:
+                info = zipfile.ZipInfo(arcname if arcname.endswith("/") else f"{arcname}/")
+                info.external_attr = 0o040755 << 16
+                zf.writestr(info, b"")
+            else:
+                info = zipfile.ZipInfo(arcname)
+                info.compress_type = method
+                info.external_attr = 0o100644 << 16
+                zf.writestr(info, payload, compress_type=method)
+    return zip_path
+
+
+def make_zip64_zip(zip_path: Path, files: dict[str, bytes]) -> Path:
+    """Build a genuine ZIP64-formatted archive with ZIP64 EOCD and locator records."""
+    local_parts: list[bytes] = []
+    cd_parts: list[bytes] = []
+    offset = 0
+
+    for name, data in files.items():
+        name_bytes = name.encode("utf-8")
+        crc = zlib.crc32(data) & 0xFFFFFFFF
+        compressor = zlib.compressobj(level=6, wbits=-15)
+        comp = compressor.compress(data) + compressor.flush()
+        comp_size = len(comp)
+        uncomp_size = len(data)
+
+        # Put ZIP64 extra field (tag 0x0001) on local header using sentinel sizes.
+        z64_lfh_extra = struct.pack("<HHQQ", 0x0001, 16, uncomp_size, comp_size)
+        lfh = (
+            struct.pack(
+                "<4sHHHHHIIIHH",
+                b"PK\x03\x04",
+                45,
+                0x0800,
+                zipfile.ZIP_DEFLATED,
+                0,
+                0,
+                crc,
+                0xFFFFFFFF,
+                0xFFFFFFFF,
+                len(name_bytes),
+                len(z64_lfh_extra),
+            )
+            + name_bytes
+            + z64_lfh_extra
+        )
+        local_parts.append(lfh + comp)
+
+        z64_cd_extra = struct.pack("<HHQQQ", 0x0001, 24, uncomp_size, comp_size, offset)
+        cd = (
+            struct.pack(
+                "<4sHHHHHHIIIHHHHHII",
+                b"PK\x01\x02",
+                45,
+                45,
+                0x0800,
+                zipfile.ZIP_DEFLATED,
+                0,
+                0,
+                crc,
+                0xFFFFFFFF,
+                0xFFFFFFFF,
+                len(name_bytes),
+                len(z64_cd_extra),
+                0,
+                0,
+                0,
+                0o100644 << 16,
+                0xFFFFFFFF,
+            )
+            + name_bytes
+            + z64_cd_extra
+        )
+        cd_parts.append(cd)
+        offset += len(lfh) + len(comp)
+
+    cd_offset = offset
+    cd_blob = b"".join(cd_parts)
+    cd_size = len(cd_blob)
+    z64_eocd_offset = cd_offset + cd_size
+
+    z64_eocd = struct.pack(
+        "<4sQHHIIQQQQ",
+        b"PK\x06\x06",
+        44,
+        45,
+        45,
+        0,
+        0,
+        len(files),
+        len(files),
+        cd_size,
+        cd_offset,
+    )
+    z64_locator = struct.pack(
+        "<4sIQI",
+        b"PK\x06\x07",
+        0,
+        z64_eocd_offset,
+        1,
+    )
+    eocd = struct.pack(
+        "<4sHHHHIIH",
+        b"PK\x05\x06",
+        0,
+        0,
+        len(files),
+        len(files),
+        0xFFFFFFFF,
+        0xFFFFFFFF,
+        0,
+    )
+    zip_path.write_bytes(b"".join(local_parts) + cd_blob + z64_eocd + z64_locator + eocd)
+    return zip_path
+
+
+def make_zip_with_data_descriptor(zip_path: Path, files: dict[str, bytes]) -> Path:
+    """Create a ZIP using flag bit 3 (0x08) and trailing PK\\x07\\x08 data descriptors."""
+    local_parts: list[bytes] = []
+    cd_parts: list[bytes] = []
+    offset = 0
+
+    for name, data in files.items():
+        name_bytes = name.encode("utf-8")
+        crc = zlib.crc32(data) & 0xFFFFFFFF
+        compressor = zlib.compressobj(level=6, wbits=-15)
+        comp = compressor.compress(data) + compressor.flush()
+        lfh = (
+            struct.pack(
+                "<4sHHHHHIIIHH",
+                b"PK\x03\x04",
+                20,
+                0x0808,  # UTF-8 + data descriptor
+                zipfile.ZIP_DEFLATED,
+                0,
+                0,
+                0,
+                0,
+                0,
+                len(name_bytes),
+                0,
+            )
+            + name_bytes
+        )
+        dd = struct.pack("<4sIII", b"PK\x07\x08", crc, len(comp), len(data))
+        local_parts.append(lfh + comp + dd)
+
+        cd = (
+            struct.pack(
+                "<4sHHHHHHIIIHHHHHII",
+                b"PK\x01\x02",
+                20,
+                20,
+                0x0808,
+                zipfile.ZIP_DEFLATED,
+                0,
+                0,
+                crc,
+                len(comp),
+                len(data),
+                len(name_bytes),
+                0,
+                0,
+                0,
+                0,
+                0o100644 << 16,
+                offset,
+            )
+            + name_bytes
+        )
+        cd_parts.append(cd)
+        offset += len(lfh) + len(comp) + len(dd)
+
+    cd_blob = b"".join(cd_parts)
+    eocd = struct.pack(
+        "<4sHHHHIIH",
+        b"PK\x05\x06",
+        0,
+        0,
+        len(files),
+        len(files),
+        len(cd_blob),
+        offset,
+        0,
+    )
+    zip_path.write_bytes(b"".join(local_parts) + cd_blob + eocd)
+    return zip_path
+
+
+def make_single_raw_zip(
+    zip_path: Path,
+    name: str,
+    payload: bytes,
+    *,
+    flags: int = 0,
+    method: int = zipfile.ZIP_STORED,
+    crc_override: int | None = None,
+    disk_num: int = 0,
+    external_attr: int = 0o100644 << 16,
+) -> Path:
+    """Create a minimal single-entry ZIP with controllable headers for negative tests."""
+    name_bytes = name.encode("utf-8")
+    crc = crc_override if crc_override is not None else (zlib.crc32(payload) & 0xFFFFFFFF)
+    comp = payload
+    lfh = (
+        struct.pack(
+            "<4sHHHHHIIIHH",
+            b"PK\x03\x04",
+            20,
+            flags,
+            method,
+            0,
+            0,
+            crc,
+            len(comp),
+            len(payload),
+            len(name_bytes),
+            0,
+        )
+        + name_bytes
+    )
+    cd = (
+        struct.pack(
+            "<4sHHHHHHIIIHHHHHII",
+            b"PK\x01\x02",
+            20,
+            20,
+            flags,
+            method,
+            0,
+            0,
+            crc,
+            len(comp),
+            len(payload),
+            len(name_bytes),
+            0,
+            0,
+            disk_num,
+            0,
+            external_attr,
+            0,
+        )
+        + name_bytes
+    )
+    eocd = struct.pack(
+        "<4sHHHHIIH",
+        b"PK\x05\x06",
+        disk_num,
+        disk_num,
+        1,
+        1,
+        len(cd),
+        len(lfh) + len(comp),
+        0,
+    )
+    zip_path.write_bytes(lfh + comp + cd + eocd)
+    return zip_path
+
+
+def make_overlapping_zip(zip_path: Path) -> Path:
+    """Create a ZIP where two central-directory entries overlap in local byte range."""
+    data_a = b"A" * 64
+    data_b = b"B" * 32
+    name_a = b"alpha.bin"
+    name_b = b"beta.bin"
+
+    lfh_a = (
+        struct.pack(
+            "<4sHHHHHIIIHH",
+            b"PK\x03\x04",
+            20,
+            0,
+            0,
+            0,
+            0,
+            zlib.crc32(data_a) & 0xFFFFFFFF,
+            len(data_a),
+            len(data_a),
+            len(name_a),
+            0,
+        )
+        + name_a
+    )
+    # Place beta's local header inside alpha's payload region.
+    lfh_b = (
+        struct.pack(
+            "<4sHHHHHIIIHH",
+            b"PK\x03\x04",
+            20,
+            0,
+            0,
+            0,
+            0,
+            zlib.crc32(data_b) & 0xFFFFFFFF,
+            len(data_b),
+            len(data_b),
+            len(name_b),
+            0,
+        )
+        + name_b
+    )
+    body = lfh_a + data_a
+    overlap_offset = len(lfh_a) + 8
+    # Splice lfh_b signature cleanly at overlap_offset so both parse as valid headers.
+    body = body[:overlap_offset] + lfh_b + data_b
+
+    cd_a = (
+        struct.pack(
+            "<4sHHHHHHIIIHHHHHII",
+            b"PK\x01\x02",
+            20,
+            20,
+            0,
+            0,
+            0,
+            0,
+            zlib.crc32(data_a) & 0xFFFFFFFF,
+            len(data_a),
+            len(data_a),
+            len(name_a),
+            0,
+            0,
+            0,
+            0,
+            0o100644 << 16,
+            0,
+        )
+        + name_a
+    )
+    cd_b = (
+        struct.pack(
+            "<4sHHHHHHIIIHHHHHII",
+            b"PK\x01\x02",
+            20,
+            20,
+            0,
+            0,
+            0,
+            0,
+            zlib.crc32(data_b) & 0xFFFFFFFF,
+            len(data_b),
+            len(data_b),
+            len(name_b),
+            0,
+            0,
+            0,
+            0,
+            0o100644 << 16,
+            overlap_offset,
+        )
+        + name_b
+    )
+    cd = cd_a + cd_b
+    eocd = struct.pack(
+        "<4sHHHHIIH",
+        b"PK\x05\x06",
+        0,
+        0,
+        2,
+        2,
+        len(cd),
+        len(body),
+        0,
+    )
+    zip_path.write_bytes(body + cd + eocd)
+    return zip_path
