@@ -46,6 +46,7 @@ class SpaceSaverConfirmDialog(QDialog):
         self.setMinimumWidth(480)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
         layout.setSpacing(12)
 
         title = QLabel("Space-saver mode permanently destroys the source ZIP.")
@@ -66,7 +67,7 @@ class SpaceSaverConfirmDialog(QDialog):
         layout.addWidget(warning)
 
         prompt = QLabel("Type DELETE (all uppercase) to continue:")
-        prompt.setStyleSheet("font-weight: 600;")
+        prompt.setObjectName("fieldLabel")
         layout.addWidget(prompt)
 
         self._input = QLineEdit()
@@ -103,7 +104,10 @@ class SelectEntriesDialog(QDialog):
         self.setMinimumSize(520, 420)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(10)
         hint = QLabel("Check the files and folders to extract in Safe Mode:")
+        hint.setObjectName("fieldLabel")
         layout.addWidget(hint)
 
         bar = QHBoxLayout()

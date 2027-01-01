@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QButtonGroup,
     QFileDialog,
+    QFrame,
     QGridLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -19,6 +18,7 @@ from PyQt6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QRadioButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -36,13 +36,44 @@ from .dialogs import SelectEntriesDialog, SpaceSaverConfirmDialog, format_bytes
 from .worker import ExtractionWorker, InspectWorker
 
 
+def _make_card(title: str) -> tuple[QFrame, QVBoxLayout]:
+    """Create a flat bordered card with proper layout margins (avoids QGroupBox clipping)."""
+    card = QFrame()
+    card.setObjectName("sectionCard")
+    layout = QVBoxLayout(card)
+    layout.setContentsMargins(14, 10, 14, 10)
+    layout.setSpacing(6)
+
+    heading = QLabel(title)
+    heading.setObjectName("sectionTitle")
+    layout.addWidget(heading)
+    return card, layout
+
+
+def _make_divider() -> QFrame:
+    line = QFrame()
+    line.setObjectName("divider")
+    line.setFrameShape(QFrame.Shape.HLine)
+    line.setFrameShadow(QFrame.Shadow.Plain)
+    return line
+
+
+def _set_label_style(label: QLabel, object_name: str) -> None:
+    label.setObjectName(object_name)
+    style = label.style()
+    if style is not None:
+        style.unpolish(label)
+        style.polish(label)
+
+
 class MainWindow(QMainWindow):
     """Primary desktop interface for TightSpace."""
 
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("TightSpace — Space-Saver ZIP Extractor")
-        self.setMinimumSize(820, 680)
+        self.resize(960, 760)
+        self.setMinimumSize(820, 720)
 
         self._engine = TightSpaceEngine(
             safety_margin_bytes=DEFAULT_SAFETY_MARGIN_BYTES
@@ -55,53 +86,67 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._update_controls()
+        self._log("Ready. Select a ZIP archive and destination folder to begin.")
 
     def _build_ui(self) -> None:
         central = QWidget()
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
-        root.setContentsMargins(16, 16, 16, 16)
-        root.setSpacing(12)
+        root.setContentsMargins(16, 12, 16, 12)
+        root.setSpacing(8)
 
         # Header
+        header_box = QVBoxLayout()
+        header_box.setSpacing(3)
         header_title = QLabel("TightSpace")
-        header_title.setStyleSheet("font-size: 20px; font-weight: 700; color: #0f172a;")
+        header_title.setObjectName("appTitle")
         header_sub = QLabel(
             "Extract ZIP archives safely on tight disks using reverse-offset truncation and atomic journaling."
         )
-        header_sub.setStyleSheet("color: #475569;")
-        root.addWidget(header_title)
-        root.addWidget(header_sub)
+        header_sub.setObjectName("appSubtitle")
+        header_sub.setWordWrap(True)
+        header_box.addWidget(header_title)
+        header_box.addWidget(header_sub)
+        root.addLayout(header_box)
 
-        # Paths group
-        paths_box = QGroupBox("Archive & Destination")
-        paths_grid = QGridLayout(paths_box)
+        # Paths card
+        paths_card, paths_layout = _make_card("Archive & Destination")
+        paths_grid = QGridLayout()
         paths_grid.setHorizontalSpacing(10)
-        paths_grid.setVerticalSpacing(8)
+        paths_grid.setVerticalSpacing(6)
+        paths_grid.setColumnStretch(1, 1)
 
-        paths_grid.addWidget(QLabel("ZIP Archive:"), 0, 0)
+        zip_lbl = QLabel("ZIP Archive:")
+        zip_lbl.setObjectName("fieldLabel")
+        zip_lbl.setMinimumWidth(84)
         self._zip_edit = QLineEdit()
         self._zip_edit.setPlaceholderText("Select a .zip archive...")
         self._zip_edit.editingFinished.connect(self._trigger_inspect)
-        paths_grid.addWidget(self._zip_edit, 0, 1)
         zip_btn = QPushButton("Browse ZIP...")
+        zip_btn.setMinimumWidth(124)
         zip_btn.clicked.connect(self._pick_zip)
-        paths_grid.addWidget(zip_btn, 0, 2)
 
-        paths_grid.addWidget(QLabel("Destination:"), 1, 0)
+        dest_lbl = QLabel("Destination:")
+        dest_lbl.setObjectName("fieldLabel")
+        dest_lbl.setMinimumWidth(84)
         self._dest_edit = QLineEdit()
         self._dest_edit.setPlaceholderText("Select an output folder...")
         self._dest_edit.editingFinished.connect(self._trigger_inspect)
-        paths_grid.addWidget(self._dest_edit, 1, 1)
         dest_btn = QPushButton("Browse Folder...")
+        dest_btn.setMinimumWidth(124)
         dest_btn.clicked.connect(self._pick_dest)
+
+        paths_grid.addWidget(zip_lbl, 0, 0)
+        paths_grid.addWidget(self._zip_edit, 0, 1)
+        paths_grid.addWidget(zip_btn, 0, 2)
+        paths_grid.addWidget(dest_lbl, 1, 0)
+        paths_grid.addWidget(self._dest_edit, 1, 1)
         paths_grid.addWidget(dest_btn, 1, 2)
+        paths_layout.addLayout(paths_grid)
+        root.addWidget(paths_card)
 
-        root.addWidget(paths_box)
-
-        # Mode selector group
-        mode_box = QGroupBox("Extraction Mode")
-        mode_layout = QVBoxLayout(mode_box)
+        # Mode selector card
+        mode_card, mode_layout = _make_card("Extraction Mode")
 
         self._mode_group = QButtonGroup(self)
         self._safe_radio = QRadioButton(
@@ -118,22 +163,34 @@ class MainWindow(QMainWindow):
         mode_layout.addWidget(self._saver_radio)
 
         select_row = QHBoxLayout()
+        select_row.setContentsMargins(24, 2, 0, 0)
+        select_row.setSpacing(10)
         self._select_files_btn = QPushButton("Select Specific Files...")
         self._select_files_btn.clicked.connect(self._open_file_selector)
         self._selection_label = QLabel("All entries selected")
-        self._selection_label.setStyleSheet("color: #475569;")
+        self._selection_label.setObjectName("mutedLabel")
         select_row.addWidget(self._select_files_btn)
         select_row.addWidget(self._selection_label)
         select_row.addStretch()
         mode_layout.addLayout(select_row)
+        root.addWidget(mode_card)
 
-        root.addWidget(mode_box)
+        # Space summary card
+        summary_card, summary_layout = _make_card("Space & Safety Summary")
+        metrics_grid = QGridLayout()
+        metrics_grid.setHorizontalSpacing(24)
+        metrics_grid.setVerticalSpacing(2)
+        for col in range(4):
+            metrics_grid.setColumnStretch(col, 1)
 
-        # Summary group
-        summary_box = QGroupBox("Space & Safety Summary")
-        s_grid = QGridLayout(summary_box)
-        s_grid.setHorizontalSpacing(20)
-        s_grid.setVerticalSpacing(6)
+        zip_meta = QLabel("ZIP Size")
+        zip_meta.setObjectName("metricLabel")
+        ext_meta = QLabel("Extracted Size")
+        ext_meta.setObjectName("metricLabel")
+        free_meta = QLabel("Live Free Space")
+        free_meta.setObjectName("metricLabel")
+        rec_meta = QLabel("Reclaimed Space")
+        rec_meta.setObjectName("metricLabel")
 
         self._zip_size_lbl = QLabel("—")
         self._zip_size_lbl.setObjectName("metricValue")
@@ -142,40 +199,54 @@ class MainWindow(QMainWindow):
         self._free_lbl = QLabel("—")
         self._free_lbl.setObjectName("metricValue")
         self._reclaimed_lbl = QLabel("0 B")
-        self._reclaimed_lbl.setObjectName("metricValue")
+        self._reclaimed_lbl.setObjectName("metricValueGood")
+
+        metrics_grid.addWidget(zip_meta, 0, 0)
+        metrics_grid.addWidget(self._zip_size_lbl, 1, 0)
+        metrics_grid.addWidget(ext_meta, 0, 1)
+        metrics_grid.addWidget(self._ext_size_lbl, 1, 1)
+        metrics_grid.addWidget(free_meta, 0, 2)
+        metrics_grid.addWidget(self._free_lbl, 1, 2)
+        metrics_grid.addWidget(rec_meta, 0, 3)
+        metrics_grid.addWidget(self._reclaimed_lbl, 1, 3)
+        summary_layout.addLayout(metrics_grid)
+
+        summary_layout.addWidget(_make_divider())
+
+        fit_row = QHBoxLayout()
+        fit_row.setSpacing(8)
+        fit_title = QLabel("Will It Fit?")
+        fit_title.setObjectName("fieldLabel")
         self._fit_lbl = QLabel("Select a ZIP and destination folder")
+        self._fit_lbl.setObjectName("fitNeutral")
         self._fit_lbl.setWordWrap(True)
+        fit_row.addWidget(fit_title)
+        fit_row.addWidget(self._fit_lbl, stretch=1)
+        summary_layout.addLayout(fit_row)
+        root.addWidget(summary_card)
 
-        s_grid.addWidget(QLabel("ZIP Size"), 0, 0)
-        s_grid.addWidget(self._zip_size_lbl, 1, 0)
-        s_grid.addWidget(QLabel("Extracted Size"), 0, 1)
-        s_grid.addWidget(self._ext_size_lbl, 1, 1)
-        s_grid.addWidget(QLabel("Live Free Space"), 0, 2)
-        s_grid.addWidget(self._free_lbl, 1, 2)
-        s_grid.addWidget(QLabel("Reclaimed Space"), 0, 3)
-        s_grid.addWidget(self._reclaimed_lbl, 1, 3)
-
-        s_grid.addWidget(QLabel("Will It Fit?"), 2, 0)
-        s_grid.addWidget(self._fit_lbl, 2, 1, 1, 3)
-
-        root.addWidget(summary_box)
-
-        # Progress group
-        prog_box = QGroupBox("Progress")
-        p_layout = QVBoxLayout(prog_box)
-
+        # Progress card
+        prog_card, prog_layout = _make_card("Progress")
+        prog_header = QHBoxLayout()
+        prog_header.setSpacing(8)
         self._current_file_lbl = QLabel("Idle")
-        self._current_file_lbl.setStyleSheet("color: #334155;")
+        self._current_file_lbl.setObjectName("mutedLabel")
+        self._progress_pct_lbl = QLabel("0%")
+        self._progress_pct_lbl.setObjectName("percentLabel")
+        prog_header.addWidget(self._current_file_lbl, stretch=1)
+        prog_header.addWidget(self._progress_pct_lbl)
+        prog_layout.addLayout(prog_header)
+
         self._progress_bar = QProgressBar()
         self._progress_bar.setRange(0, 100)
         self._progress_bar.setValue(0)
-        p_layout.addWidget(self._current_file_lbl)
-        p_layout.addWidget(self._progress_bar)
-
-        root.addWidget(prog_box)
+        self._progress_bar.setTextVisible(False)
+        prog_layout.addWidget(self._progress_bar)
+        root.addWidget(prog_card)
 
         # Action bar
         actions = QHBoxLayout()
+        actions.setSpacing(8)
         self._start_btn = QPushButton("Start Extraction")
         self._start_btn.setObjectName("primaryBtn")
         self._start_btn.clicked.connect(self._start_extraction)
@@ -197,35 +268,43 @@ class MainWindow(QMainWindow):
         actions.addWidget(self._resume_btn)
         root.addLayout(actions)
 
-        # Log view
-        log_box = QGroupBox("Activity Log")
-        log_layout = QVBoxLayout(log_box)
+        # Activity log card
+        log_card, log_layout = _make_card("Activity Log")
         self._log_view = QPlainTextEdit()
         self._log_view.setObjectName("logView")
         self._log_view.setReadOnly(True)
+        self._log_view.setMinimumHeight(96)
+        self._log_view.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
         log_layout.addWidget(self._log_view)
-        root.addWidget(log_box, stretch=1)
+        root.addWidget(log_card, stretch=1)
 
     def _log(self, message: str) -> None:
         self._log_view.appendPlainText(message)
+
+    def _set_progress(self, pct: int) -> None:
+        clamped = max(0, min(100, pct))
+        self._progress_bar.setValue(clamped)
+        self._progress_pct_lbl.setText(f"{clamped}%")
 
     def _pick_zip(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self, "Select ZIP Archive", "", "ZIP Archives (*.zip);;All Files (*.*)"
         )
         if path:
-            self._zip_edit.setText(path)
+            normalized = str(Path(path))
+            self._zip_edit.setText(normalized)
             self._selected_names = None
             self._selection_label.setText("All entries selected")
             if not self._dest_edit.text().strip():
-                suggested = str(Path(path).with_suffix(""))
-                self._dest_edit.setText(suggested)
+                self._dest_edit.setText(str(Path(normalized).with_suffix("")))
             self._trigger_inspect()
 
     def _pick_dest(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Select Destination Folder")
         if folder:
-            self._dest_edit.setText(folder)
+            self._dest_edit.setText(str(Path(folder)))
             self._trigger_inspect()
 
     def _on_mode_changed(self) -> None:
@@ -237,6 +316,7 @@ class MainWindow(QMainWindow):
         dest_dir = self._dest_edit.text().strip()
         if not zip_path or not Path(zip_path).is_file():
             self._inspection = None
+            self._update_fit_label()
             self._update_controls()
             return
 
@@ -262,10 +342,12 @@ class MainWindow(QMainWindow):
             else "—"
         )
         self._reclaimed_lbl.setText("0 B")
-        self._current_file_lbl.setText(
+        summary = (
             f"Ready ({inspection.file_count} files, {inspection.dir_count} folders"
             f"{', ZIP64' if inspection.is_zip64 else ''})"
         )
+        self._current_file_lbl.setText(summary)
+        self._log(f"Loaded {Path(inspection.archive_path).name} — {summary}.")
 
         if inspection.validation_errors:
             for err in inspection.validation_errors:
@@ -278,8 +360,7 @@ class MainWindow(QMainWindow):
         self._inspection = None
         self._current_file_lbl.setText("Inspection failed")
         self._fit_lbl.setText(err)
-        self._fit_lbl.setObjectName("fitBad")
-        self._fit_lbl.style().polish(self._fit_lbl)
+        _set_label_style(self._fit_lbl, "fitBad")
         self._log(f"[ERROR] Inspection failed: {err}")
         self._update_controls()
 
@@ -287,45 +368,49 @@ class MainWindow(QMainWindow):
         ins = self._inspection
         if ins is None:
             self._fit_lbl.setText("Select a ZIP and destination folder")
-            self._fit_lbl.setObjectName("")
-        elif ins.validation_errors:
+            _set_label_style(self._fit_lbl, "fitNeutral")
+            return
+
+        if ins.validation_errors:
             self._fit_lbl.setText(f"Blocked: {ins.validation_errors[0]}")
-            self._fit_lbl.setObjectName("fitBad")
-        elif self._safe_radio.isChecked():
+            _set_label_style(self._fit_lbl, "fitBad")
+            return
+
+        if self._safe_radio.isChecked():
             if ins.safe_mode_fits:
-                self._fit_lbl.setText("Yes — fits safely with 500 MB margin (ZIP untouched).")
-                self._fit_lbl.setObjectName("fitGood")
+                self._fit_lbl.setText(
+                    "Yes — fits safely with 500 MB margin (ZIP untouched)."
+                )
+                _set_label_style(self._fit_lbl, "fitGood")
             else:
                 self._fit_lbl.setText(
                     "No in Safe Mode — try another drive, select fewer files, or switch to Space-Saver Mode."
                 )
-                self._fit_lbl.setObjectName("fitWarn")
-        else:
-            if ins.same_volume is False:
-                self._fit_lbl.setText(
-                    "Blocked — ZIP and destination are NOT on the same actual volume."
-                )
-                self._fit_lbl.setObjectName("fitBad")
-            elif ins.space_saver_simulation and ins.space_saver_simulation.fits:
-                sim = ins.space_saver_simulation
-                self._fit_lbl.setText(
-                    f"Yes — fits via reverse truncation (lowest free point: "
-                    f"{format_bytes(sim.min_free_during_run_bytes)}, keeps 500 MB margin)."
-                )
-                self._fit_lbl.setObjectName("fitGood")
-            elif ins.space_saver_simulation:
-                sim = ins.space_saver_simulation
-                self._fit_lbl.setText(
-                    f"No — short by {format_bytes(sim.shortfall_bytes)} at "
-                    f"{sim.failing_entry} (keeping 500 MB margin)."
-                )
-                self._fit_lbl.setObjectName("fitBad")
-            else:
-                self._fit_lbl.setText("Select a destination folder to simulate fit.")
-                self._fit_lbl.setObjectName("")
+                _set_label_style(self._fit_lbl, "fitWarn")
+            return
 
-        self._fit_lbl.style().unpolish(self._fit_lbl)
-        self._fit_lbl.style().polish(self._fit_lbl)
+        if ins.same_volume is False:
+            self._fit_lbl.setText(
+                "Blocked — ZIP and destination are NOT on the same actual volume."
+            )
+            _set_label_style(self._fit_lbl, "fitBad")
+        elif ins.space_saver_simulation and ins.space_saver_simulation.fits:
+            sim = ins.space_saver_simulation
+            self._fit_lbl.setText(
+                f"Yes — fits via reverse truncation (lowest free point: "
+                f"{format_bytes(sim.min_free_during_run_bytes)}, keeps 500 MB margin)."
+            )
+            _set_label_style(self._fit_lbl, "fitGood")
+        elif ins.space_saver_simulation:
+            sim = ins.space_saver_simulation
+            self._fit_lbl.setText(
+                f"No — short by {format_bytes(sim.shortfall_bytes)} at "
+                f"{sim.failing_entry} (keeping 500 MB margin)."
+            )
+            _set_label_style(self._fit_lbl, "fitBad")
+        else:
+            self._fit_lbl.setText("Select a destination folder to simulate fit.")
+            _set_label_style(self._fit_lbl, "fitNeutral")
 
     def _open_file_selector(self) -> None:
         if not self._inspection or not self._inspection.entries:
@@ -345,7 +430,9 @@ class MainWindow(QMainWindow):
         dest_dir = self._dest_edit.text().strip()
         if not zip_path or not dest_dir:
             QMessageBox.warning(
-                self, "Missing Path", "Please choose both a ZIP archive and destination folder."
+                self,
+                "Missing Path",
+                "Please choose both a ZIP archive and destination folder.",
             )
             return
 
@@ -353,17 +440,23 @@ class MainWindow(QMainWindow):
             action = ExtractionMode.SAFE.value
             selected = self._selected_names
             if selected is not None and not selected:
-                QMessageBox.warning(self, "No Files Selected", "Select at least one entry.")
+                QMessageBox.warning(
+                    self, "No Files Selected", "Select at least one entry."
+                )
                 return
         else:
             action = ExtractionMode.SPACE_SAVER.value
             selected = None
             ins = self._inspection
             if ins is None:
-                QMessageBox.warning(self, "Not Inspected", "Wait for archive inspection to finish.")
+                QMessageBox.warning(
+                    self, "Not Inspected", "Wait for archive inspection to finish."
+                )
                 return
             if ins.validation_errors:
-                QMessageBox.critical(self, "Unsafe Archive", "\n".join(ins.validation_errors))
+                QMessageBox.critical(
+                    self, "Unsafe Archive", "\n".join(ins.validation_errors)
+                )
                 return
             if ins.same_volume is False:
                 QMessageBox.critical(
@@ -399,7 +492,9 @@ class MainWindow(QMainWindow):
         )
 
     def _resume_from_journal(self) -> None:
-        default_dir = str(Path(self._zip_edit.text()).parent) if self._zip_edit.text() else ""
+        default_dir = (
+            str(Path(self._zip_edit.text()).parent) if self._zip_edit.text() else ""
+        )
         j_path, _ = QFileDialog.getOpenFileName(
             self,
             "Select TightSpace Journal",
@@ -438,7 +533,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         self._paused = False
         self._pause_btn.setText("Pause")
-        self._progress_bar.setValue(0)
+        self._set_progress(0)
 
         self._extract_worker = ExtractionWorker(
             engine=self._engine,
@@ -474,11 +569,11 @@ class MainWindow(QMainWindow):
 
     def _on_progress(self, event: ProgressEvent) -> None:
         if event.bytes_total > 0:
-            pct = int(min(100, (event.bytes_done / event.bytes_total) * 100))
-            self._progress_bar.setValue(pct)
+            self._set_progress(int((event.bytes_done / event.bytes_total) * 100))
         elif event.total_entries > 0:
-            pct = int(min(100, (event.completed_entries / event.total_entries) * 100))
-            self._progress_bar.setValue(pct)
+            self._set_progress(
+                int((event.completed_entries / event.total_entries) * 100)
+            )
 
         if event.free_space_bytes is not None:
             self._free_lbl.setText(format_bytes(event.free_space_bytes))
@@ -494,7 +589,7 @@ class MainWindow(QMainWindow):
         self._paused = False
         self._pause_btn.setText("Pause")
         if not result.stopped_by_user:
-            self._progress_bar.setValue(100)
+            self._set_progress(100)
         summary = (
             f"Stopped between files ({result.extracted_files} extracted, "
             f"{format_bytes(result.reclaimed_bytes)} reclaimed)."
